@@ -92,6 +92,10 @@ ARENADEF void arena_restore_and_zero(Arena_Snapshot as);
     #error "ARENA_GRANULARITY must be a power of 2"
 #endif
 
+#if ARENA_GRANULARITY < 4096u
+    #error "ARENA_GRANULARITY must be at least 4096"
+#endif
+
 // needs to be a power of 2 multiple of granularity
 #ifndef ARENA_DEFAULT_RESERVE_SIZE
     #define ARENA_DEFAULT_RESERVE_SIZE (268435456ul)
@@ -99,6 +103,21 @@ ARENADEF void arena_restore_and_zero(Arena_Snapshot as);
 
 #if !ARENA__IS_POWER_OF_2(ARENA_DEFAULT_RESERVE_SIZE) || ARENA_DEFAULT_RESERVE_SIZE < ARENA_GRANULARITY
     #error "ARENA_DEFAULT_RESERVE_SIZE must be a power of 2 and be larger than ARENA_GRANULARITY"
+#endif
+
+#if defined(__has_feature)
+    #if __has_feature(address_sanitizer) && !defined(__SANITIZE_ADDRESS__)
+        #define __SANITIZE_ADDRESS__
+    #endif
+#endif
+
+#if defined(__SANITIZE_ADDRESS__)
+    #include <sanitizer/asan_interface.h>
+    #define ASAN_POISON_MEMORY_REGION(addr, size) __asan_poison_memory_region(addr, size)
+    #define ASAN_UNPOISON_MEMORY_REGION(addr, size) __asan_unpoison_memory_region(addr, size)
+#else
+    #define ASAN_POISON_MEMORY_REGION(addr, size)
+    #define ASAN_UNPOISON_MEMORY_REGION(addr, size)
 #endif
 
 #if defined(_WIN32)
@@ -218,6 +237,7 @@ ARENADEF void *arena_private_realloc(Arena *private_arena, size_t size) {
         if (!arena__commit_pages(private_arena->start + private_arena->committed, commit_size)) {
             return NULL;
         } else {
+            ASAN_UNPOISON_MEMORY_REGION(private_arena->start + private_arena->committed, commit_size);
             private_arena->committed += commit_size;
         }
     }
@@ -234,11 +254,14 @@ ARENADEF bool arena_init(Arena *a__out, size_t reserve_size, size_t initial_comm
 
     pages = arena__reserve_pages(aligned_reserve_size);
     if (!pages) return false;
+    ASAN_POISON_MEMORY_REGION(pages, aligned_reserve_size);
     if (aligned_commit_size > 0) {
         if (!arena__commit_pages(pages, aligned_commit_size)) {
             arena__free_pages(pages, aligned_reserve_size);
+            ASAN_UNPOISON_MEMORY_REGION(pages, aligned_reserve_size);
             return false;
         }
+        ASAN_UNPOISON_MEMORY_REGION(pages, aligned_commit_size);
     }
 
     a__out->start = pages;
@@ -251,6 +274,7 @@ ARENADEF bool arena_init(Arena *a__out, size_t reserve_size, size_t initial_comm
 ARENADEF bool arena_deinit(Arena *a) {
     if (a->start) {
         if (!arena__free_pages(a->start, a->cap)) return false;
+        ASAN_UNPOISON_MEMORY_REGION(a->start, a->cap);
     }
     ARENA_MEMSET(a, 0, sizeof(Arena));
     return true;
@@ -266,6 +290,7 @@ ARENADEF bool arena_precommit(Arena *a, size_t expected_alloc_size) {
 ARENADEF bool arena_decommit(Arena *a) {
     if (!a->start || a->committed == 0) return true;
     if (!arena__decommit_pages(a->start, a->committed)) return false;
+    ASAN_POISON_MEMORY_REGION(a->start, a->committed);
     a->mark = 0;
     a->committed = 0;
     return true;
@@ -277,6 +302,7 @@ ARENADEF bool arena_decommit_to(Arena *a, size_t committed_size) {
     if (a->committed <= committed_size) return true;
     if (a->mark > committed_size) return false;
     if (!arena__decommit_pages(a->start + committed_size, a->committed - committed_size)) return false;
+    ASAN_POISON_MEMORY_REGION(a->start + committed, a->committed - committed_size);
     a->committed = committed_size;
     return true;
 }
