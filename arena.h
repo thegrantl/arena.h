@@ -109,7 +109,7 @@ ARENADEF void arena_restore_and_zero(Arena_Snapshot as);
 #include <windows.h>
 
 static void *arena__reserve_pages(size_t size) {
-    return VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_NOACCESS);
+    return VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_READWRITE);
 }
 
 static bool arena__commit_pages(void *page_aligned_addr, size_t size) {
@@ -130,26 +130,26 @@ static bool arena__free_pages(void *reserved_addr, size_t size) {
 #include <sys/mman.h>
 
 static void *arena__reserve_pages(size_t size) {
-    void *result = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    void *result = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
 
     if (result == MAP_FAILED) result =  NULL;
     return result;
 }
 
 static bool arena__commit_pages(void *page_aligned_addr, size_t size) {
-    return (mprotect(page_aligned_addr, size, PROT_READ | PROT_WRITE) == 0);
+#if defined(__APPLE__) && defined(__MACH__)
+    return (madvise(page_aligned_addr, size, MADV_FREE_REUSE) == 0);
+#else
+    return true;
+#endif
 }
 
 static bool arena__decommit_pages(void *page_aligned_addr, size_t size) {
-    if (mprotect(page_aligned_addr, size, PROT_NONE) != 0) {
-        return false;
-    } else {
 #if defined(__APPLE__) && defined(__MACH__)
-        return (madvise(page_aligned_addr, size, MADV_FREE) == 0);
+    return (madvise(page_aligned_addr, size, MADV_FREE_REUSABLE) == 0);
 #else
-        return (madvise(page_aligned_addr, size, MADV_DONTNEED) == 0);
+    return (madvise(page_aligned_addr, size, MADV_DONTNEED) == 0);
 #endif
-    }
 }
 
 static bool arena__free_pages(void *reserved_addr, size_t size) {
