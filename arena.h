@@ -204,6 +204,7 @@ static void *arena__alloc_aligned_no_assert(Arena *a, size_t size, size_t alignm
         if (!arena__commit_pages(a->start + a->committed, commit_size)) {
             return NULL;
         } else {
+            ASAN_UNPOISON_MEMORY_REGION(a->start + a->committed, commit_size);
             a->committed += commit_size;
         }
     }
@@ -302,7 +303,7 @@ ARENADEF bool arena_decommit_to(Arena *a, size_t committed_size) {
     if (a->committed <= committed_size) return true;
     if (a->mark > committed_size) return false;
     if (!arena__decommit_pages(a->start + committed_size, a->committed - committed_size)) return false;
-    ASAN_POISON_MEMORY_REGION(a->start + committed, a->committed - committed_size);
+    ASAN_POISON_MEMORY_REGION(a->start + committed_size, a->committed - committed_size);
     a->committed = committed_size;
     return true;
 }
