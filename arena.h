@@ -1,3 +1,83 @@
+/*
+ * [API USAGE]
+ *
+ * In one file, you should have:
+ *   #define ARENA_IMPLEMENTATION
+ *   #include "arena.h"
+ *
+ * In all other files that use this library, you should have:
+ *   #include "arena.h"
+ *
+ * Functions that return pointers can return "NULL", which indicates failure.
+ * Functions that return "bool" return "false" for failure and
+ * "true" for success.
+ *
+ * If you just want to allocate some data on an arena,
+ * then in most cases, all you will have to do is:
+ *
+ *   Arena my_arena = {0};
+ *   My_Type *thing1 = arena_alloc(&my_arena, sizeof(My_Type));
+ *   My_Type *thing2 = arena_push(&my_arena, My_Type);
+ *   My_Type *thing_array = arena_push_array(&my_arena, My_Type, 69);
+ *
+ * In most cases, there is no initialization step needed.
+ * However, if you are allocating 256 megabytes or more,
+ * then you will need to initialize your arena
+ * before you allocate from it.
+ *
+ *   bool arena_init(Arena *a__out, size_t reserve_size, size_t initial_commit_size);
+ *
+ * "reserve_size" is the maximum amount of memory an arena can allocate.
+ * "initial_commit_size" is the committed  memory. if you're about to
+ * allocate a large amount of memory, that size should be passed as
+ * "initial_commit_size".
+ *
+ * "arena_init" initializes an arena. By default, the library
+ * initializes zeroed arenas for you. However, it only gives the arena
+ * capacity for 256 megabytes of data. This number corresponds to the
+ * "reserve_size" argument in the above function.
+ *
+ * [why is the default arena 256 megabytes? isn't that huge?]
+ *
+ * This library uses virtual address space. Basically, we tell the
+ * operating system that we expect to use a certain amount of space,
+ * and the OS reserves a range of pointers for us to use that no one
+ * else is allowed to use. However, this is not actual memory, it's
+ * just a number that the OS keeps track of. It does have a limit,
+ * but that limit is usually 2^48 or higher. The actual amount of
+ * memory that an arena uses is the number in the "committed" field.
+ *
+ *   typedef struct {
+ *       uint8_t *start;
+ *       size_t cap; // the maximum memory we can ever use
+ *       size_t committed; // the memory we're actually using
+ *       size_t mark; // the memory that has been handed to the user
+ *   } Arena;
+ *
+ * [realloc]
+ *
+ * If you have a dynamic data structure, you would typically allocate
+ * using libc "realloc". This library uses a different interface.
+ *
+ *   void *arena_private_realloc(Arena *private_arena, size_t size);
+ * 
+ * "arena_private_realloc" behaves like "realloc" except it always
+ * returns the same pointer. The downside to this function is that it
+ * requires that the arena it allocates from to be a private arena.
+ * That means, if you have a dynamic data structure, you should store an
+ * arena in that data structure and not allow anything else to
+ * allocate from that arena.
+ *
+ * [Configuration Macros]
+ * There are a few macros you can define before including the library.
+ * These should be defined in the same file with "ARENA_IMPLEMENTATION".
+ *   ARENADEF
+ *   ARENA_MEMSET
+ *   ARENA_ASSERT
+ *   ARENA_DEFAULT_ALIGNMENT
+ *   ARENA_GRANULARITY
+ *   ARENA_DEFAULT_RESERVE_SIZE
+ */
 #ifndef ARENA_H
 #define ARENA_H
 
@@ -15,31 +95,47 @@
 
 typedef struct {
     uint8_t *start;
-    size_t mark;
-    size_t committed;
-    size_t cap;
+    size_t cap; // the maximum memory we can ever use
+    size_t committed; // the memory we're actually using
+    size_t mark; // the memory that has been handed to the user
 } Arena;
 
 ARENADEF void *arena_alloc(Arena *a, size_t size);
 
+// alignment must be a power of 2 and should not be excessively large
 ARENADEF void *arena_alloc_aligned(Arena *a, size_t size, size_t alignment);
 
+// "private_arena" must NOT be used anywhere else
 ARENADEF void *arena_private_realloc(Arena *private_arena, size_t size);
 
+// "reserve_size": how much memory will this arena ever need?
+// "initial_commit_size": how much memory will this arena need immediately?
 ARENADEF bool arena_init(Arena *a__out, size_t reserve_size, size_t initial_commit_size);
 
+// use this if you're done with an arena
 ARENADEF bool arena_deinit(Arena *a);
 
+// use this if you expect a large amount of memory to be allocated
+// and want to avoid syscalls in future calls to "arena_alloc"
 ARENADEF bool arena_precommit(Arena *a, size_t expected_alloc_size);
 
+// use this if you're done with the memory in an arena,
+// and you won't allocate from it for a long time
 ARENADEF bool arena_decommit(Arena *a);
 
+// same as above but leaves you with some committed memory
 ARENADEF bool arena_decommit_to(Arena *a, size_t committed_size);
 
+// use this if you're done with your previous allocations,
+// and you want to immediately reuse the arena
 ARENADEF void arena_clear(Arena *a);
 
+// same as above but zeroes out the previously allocated memory 
 ARENADEF void arena_clear_and_zero(Arena *a);
 
+// snapshot system
+// use if you want to pass an arena to a function that needs temporary memory,
+// then you can discard the temporary memory used by the function
 typedef struct {
     Arena *a;
     size_t mark;
@@ -51,6 +147,7 @@ ARENADEF void arena_restore(Arena_Snapshot as);
 
 ARENADEF void arena_restore_and_zero(Arena_Snapshot as);
 
+// helper macros, to reduce typing "sizeof" over and over again
 #define arena_push(arena_p, type) (type *)arena_alloc((arena_p), sizeof(type))
 
 #define arena_push_aligned(arena_p, type, align) (type *)arena_alloc_aligned((arena_p), sizeof(type), (align))
@@ -268,9 +365,9 @@ ARENADEF bool arena_init(Arena *a__out, size_t reserve_size, size_t initial_comm
     }
 
     a__out->start = pages;
-    a__out->mark = 0;
-    a__out->committed = aligned_commit_size;
     a__out->cap = aligned_reserve_size;
+    a__out->committed = aligned_commit_size;
+    a__out->mark = 0;
     return true;
 }
 
