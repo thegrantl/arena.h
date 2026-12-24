@@ -119,6 +119,22 @@ static void *scratch__create_ring_buffer(uint32_t size) {
         return NULL;
     }
 
+    HANDLE process = GetCurrentProcess();
+    SIZE_T min, max;
+    if (!GetProcessWorkingSetSize(process, &min, &max)) {
+        CloseHandle(fm);
+        UnmapViewOfFileEx(view1, 0);
+        UnmapViewOfFileEx(view2, 0);
+        return NULL;
+    }
+
+    if (!SetProcessWorkingSetSize(process, min + size, max + size)) {
+        CloseHandle(fm);
+        UnmapViewOfFileEx(view1, 0);
+        UnmapViewOfFileEx(view2, 0);
+        return NULL;
+    }
+
     if (!VirtualLock(view1, size)) {
         CloseHandle(fm);
         UnmapViewOfFileEx(view1, 0);
@@ -131,6 +147,16 @@ static void *scratch__create_ring_buffer(uint32_t size) {
 }
 
 static bool scratch__destroy_ring_buffer(void *start, uint32_t size) {
+    HANDLE process =  GetCurrentProcess();
+    SIZE_T min, max;
+    if (!GetProcessWorkingSetSize(process, &min, &max)) {
+        return false;
+    }
+
+    if (!SetProcessWorkingSetSize(process, min - size, max - size)) {
+        return false;
+    }
+
     return (UnmapViewOfFile(start) && UnmapViewOfFile(((uint8_t *)start) + size));
 }
 

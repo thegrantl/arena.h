@@ -159,6 +159,8 @@ static bool arena__commit_pages(void *page_aligned_addr, size_t size) {
 #if defined(__APPLE__) && defined(__MACH__)
     return (madvise(page_aligned_addr, size, MADV_FREE_REUSE) == 0);
 #else
+    (void)page_aligned_addr;
+    (void)size;
     return true;
 #endif
 }
